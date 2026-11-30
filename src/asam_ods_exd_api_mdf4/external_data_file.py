@@ -177,8 +177,8 @@ class ExternalDataFile(ExdFileInterface):
             channel_id = request.channel_ids[signal_index]
             channel = group.channels[channel_id]
             master_channel_types = (1,) if self._is_mdf3() else (2, 3)
-            has_linear_conversion = (
-                channel.conversion is not None and channel.conversion.conversion_type == (0 if self._is_mdf3() else 1)
+            has_linear_conversion = channel.conversion is not None and channel.conversion.conversion_type == (
+                0 if self._is_mdf3() else 1
             )
             # asammdf keeps the correctly offset converted master in timestamps, while samples can restart at zero.
             section = (
