@@ -174,9 +174,18 @@ class ExternalDataFile(ExdFileInterface):
 
         rv = exd_api.ValuesResult(id=request.group_id)
         for signal_index, signal in enumerate(data, start=0):
-            section = signal.samples
             channel_id = request.channel_ids[signal_index]
             channel = group.channels[channel_id]
+            master_channel_types = (1,) if self._is_mdf3() else (2, 3)
+            has_linear_conversion = (
+                channel.conversion is not None and channel.conversion.conversion_type == (0 if self._is_mdf3() else 1)
+            )
+            # asammdf keeps the correctly offset converted master in timestamps, while samples can restart at zero.
+            section = (
+                signal.timestamps
+                if not self.values_raw and channel.channel_type in master_channel_types and has_linear_conversion
+                else signal.samples
+            )
             channel_datatype = self.__get_channel_data_type(channel)  # type: ignore
 
             new_channel_values = exd_api.ValuesResult.ChannelValues()

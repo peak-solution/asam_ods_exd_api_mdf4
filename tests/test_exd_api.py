@@ -1,8 +1,12 @@
 import logging
 import pathlib
+import tempfile
 import unittest
 from importlib.metadata import PackageNotFoundError, version
 
+import numpy as np
+from asammdf import MDF, Signal
+from asammdf.blocks.v4_blocks import ChannelConversion
 from google.protobuf.json_format import MessageToJson
 from ods_exd_api_box import ExternalDataReader, FileHandlerRegistry, exd_api, ods
 
@@ -72,6 +76,65 @@ class TestStringMethods(unittest.TestCase):
 
         finally:
             service.Close(handle, None)
+
+    def test_chunked_values_match_full_read_for_converted_master(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            file_path = pathlib.Path(tmp_dir) / "converted_virtual_master.mf4"
+            row_count = 101
+            with MDF(version="4.10") as mdf:
+                mdf.append(
+                    [
+                        Signal(
+                            samples=np.arange(row_count, dtype=np.int32),
+                            timestamps=np.arange(row_count, dtype=np.float64),
+                            name="value",
+                        )
+                    ]
+                )
+                master = mdf.groups[0].channels[0]
+                master.channel_type = 3
+                master.data_type = 0
+                master.bit_count = 0
+                master.byte_offset = 0
+                master.conversion = ChannelConversion(conversion_type=1, a=0.03, b=0.0)
+                mdf.save(file_path, overwrite=True)
+
+            service = ExternalDataReader()
+            handle = service.Open(exd_api.Identifier(url=file_path.resolve().as_uri(), parameters=""), None)
+            try:
+                structure = service.GetStructure(exd_api.StructureRequest(handle=handle), None)
+                group = structure.groups[0]
+                channel_ids = [channel.id for channel in group.channels]
+                full = service.GetValues(
+                    exd_api.ValuesRequest(
+                        handle=handle,
+                        group_id=group.id,
+                        channel_ids=channel_ids,
+                        start=0,
+                        limit=group.number_of_rows,
+                    ),
+                    None,
+                )
+
+                chunked = [[] for _ in channel_ids]
+                for start in range(0, group.number_of_rows, 7):
+                    values = service.GetValues(
+                        exd_api.ValuesRequest(
+                            handle=handle,
+                            group_id=group.id,
+                            channel_ids=channel_ids,
+                            start=start,
+                            limit=7,
+                        ),
+                        None,
+                    )
+                    for index, channel in enumerate(values.channels):
+                        chunked[index].extend(channel.values.double_array.values)
+
+                for index, channel in enumerate(full.channels):
+                    self.assertSequenceEqual(chunked[index], channel.values.double_array.values)
+            finally:
+                service.Close(handle, None)
 
 
 class TestPackageVersion(unittest.TestCase):
