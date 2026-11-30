@@ -1,10 +1,70 @@
 import unittest
 from pathlib import Path
 
+import numpy as np
 from asammdf import MDF
 
 
 class TestAsammdfReader(unittest.TestCase):
+    @staticmethod
+    def _example_path(*parts: str) -> Path:
+        return Path(__file__).resolve().parents[1] / "data" / "examples" / Path(*parts)
+
+    def test_chunked_select_matches_full_read(self):
+        example_files = [
+            self._example_path("all_datatypes_test.mf4"),
+            self._example_path("asammdf_dimensional_demo.mf4"),
+            self._example_path("mdf4_demo_no_arrays.mf4"),
+            self._example_path("PartialConversionValueRange2TextRational.mf4"),
+            Path(__file__).resolve().parents[1] / "data" / "simple.mf4",
+        ]
+        for file_path in example_files:
+            with self.subTest(file=file_path.name), MDF(file_path) as mdf:
+                for group_index, group in enumerate(mdf.groups):
+                    channels = [(None, group_index, channel_index) for channel_index in range(len(group.channels))]
+                    expected = mdf.select(channels, raw=True, copy_master=False)
+                    self._assert_chunked_select_matches(
+                        mdf,
+                        channels,
+                        group.channel_group.cycles_nr,
+                        expected,
+                    )
+
+    def _assert_chunked_select_matches(
+        self,
+        mdf: MDF,
+        channels: list[tuple[None, int, int]],
+        row_count: int,
+        expected: list,
+    ) -> None:
+        sample_parts: list[list[np.ndarray]] = [[] for _ in expected]
+        timestamp_parts: list[list[np.ndarray]] = [[] for _ in expected]
+        chunk_size = 7
+
+        for record_offset in range(0, row_count, chunk_size):
+            chunk = mdf.select(
+                channels,
+                raw=True,
+                record_offset=record_offset,
+                record_count=chunk_size,
+                copy_master=False,
+            )
+            self.assertEqual(len(chunk), len(expected))
+            for signal_index, signal in enumerate(chunk):
+                sample_parts[signal_index].append(signal.samples)
+                timestamp_parts[signal_index].append(signal.timestamps)
+
+        for signal_index, signal in enumerate(expected):
+            with self.subTest(channel=signal.name):
+                np.testing.assert_array_equal(
+                    np.concatenate(sample_parts[signal_index]),
+                    signal.samples,
+                )
+                np.testing.assert_array_equal(
+                    np.concatenate(timestamp_parts[signal_index]),
+                    signal.timestamps,
+                )
+
     def test_cn_type(self):
         main_file_path = Path.joinpath(Path(__file__).parent.resolve(), "..", "data", "simple.mf4")
 
