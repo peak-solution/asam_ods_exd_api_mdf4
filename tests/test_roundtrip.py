@@ -31,6 +31,8 @@ from typing import cast
 
 import numpy as np
 from asammdf import MDF, Signal
+from asammdf.blocks.v4_blocks import ChannelConversion
+from numpy.typing import ArrayLike
 from ods_exd_api_box import ExternalDataReader, FileHandlerRegistry, exd_api, ods
 
 from asam_ods_exd_api_mdf4 import ExternalDataFile
@@ -74,8 +76,8 @@ class TestRoundtrip(unittest.TestCase):
             mdf.append(signals, comment=group_comment, acq_name=acq_name, common_timebase=True)
             return self._save(mdf, name)
 
-    def _open(self, path: str):
-        return self.service.Open(exd_api.Identifier(url=_uri(path), parameters=""), None)
+    def _open(self, path: str, parameters: str = ""):
+        return self.service.Open(exd_api.Identifier(url=_uri(path), parameters=parameters), None)
 
     def _structure(self, handle) -> exd_api.StructureResult:
         return cast(exd_api.StructureResult, self.service.GetStructure(exd_api.StructureRequest(handle=handle), None))
@@ -255,6 +257,117 @@ class TestRoundtrip(unittest.TestCase):
             self._assert_floats(result.channels[0].values.double_array.values, [float(v) for v in vals])
         finally:
             self.service.Close(handle, None)
+
+    def test_bulk_ignore_value2text_conversions_roundtrip(self):
+        cases = [
+            ("boolean", np.array([False, True, False], np.bool_), ods.DT_BOOLEAN, "boolean_array"),
+            ("byte", np.array([0, 128, 255], np.uint8), ods.DT_BYTE, "byte_array"),
+            ("short", np.array([-32768, 0, 32767], np.int16), ods.DT_SHORT, "long_array"),
+            ("long", np.array([-(2**31), 0, 2**31 - 1], np.int32), ods.DT_LONG, "long_array"),
+            ("longlong", np.array([0, 2**31, 2**32 - 1], np.uint32), ods.DT_LONGLONG, "longlong_array"),
+        ]
+        timestamps = [0.0, 1.0, 2.0]
+        for conversion_type in (7, 8):
+            with self.subTest(conversion_type=conversion_type):
+                conversion = ChannelConversion(
+                    conversion_type=conversion_type,
+                    ref_param_nr=2,
+                    text_0=b"zero",
+                    default_addr=b"unknown",
+                    **({"val_0": 0} if conversion_type == 7 else {"lower_0": 0, "upper_0": 0}),
+                )
+                signals = [
+                    Signal(samples=samples, timestamps=timestamps, name=name, conversion=conversion)
+                    for name, samples, _, _ in cases
+                ]
+                path = self._make_file(signals, f"ignore_value2text_{conversion_type}.mf4")
+                handle = self._open(path, parameters="values_ignore_value2text_conversions=True")
+                try:
+                    structure = self._structure(handle)
+                    self.assertEqual(len(structure.groups), 1)
+                    group = structure.groups[0]
+                    self.assertEqual(group.number_of_rows, len(timestamps))
+                    self.assertEqual(
+                        [channel.data_type for channel in group.channels],
+                        [ods.DT_DOUBLE, *[data_type for _, _, data_type, _ in cases]],
+                    )
+                    channel_ids = [channel.id for channel in group.channels]
+                    for start, limit in ((0, group.number_of_rows + 10), (1, 1)):
+                        with self.subTest(start=start, limit=limit):
+                            result = self._values(handle, group.id, channel_ids, start=start, limit=limit)
+                            self.assertEqual(result.id, group.id)
+                            self.assertEqual([channel.id for channel in result.channels], channel_ids)
+                            self._assert_floats(
+                                result.channels[0].values.double_array.values, timestamps[start : start + limit]
+                            )
+                            for channel, (_, samples, data_type, array_field) in zip(result.channels[1:], cases):
+                                self.assertEqual(channel.values.data_type, data_type)
+                                self.assertSequenceEqual(
+                                    list(getattr(channel.values, array_field).values),
+                                    samples[start : start + limit].tolist(),
+                                )
+                finally:
+                    self.service.Close(handle, None)
+
+    def test_numeric_fallback_conversion_roundtrip(self):
+        cases = [
+            ("fractional_byte", np.array([1, 27, 255], np.uint8), 0.5, 0.0, [0.5, 13.5, 127.5]),
+            ("fractional_short", np.array([-3, 1, 3], np.int16), 0.5, -0.25, [-1.75, 0.25, 1.25]),
+            (
+                "overflow_long",
+                np.array([1, 32768, 61022], np.uint16),
+                65536.0,
+                0.0,
+                [65536.0, 2147483648.0, 3999137792.0],
+            ),
+            ("fractional_longlong", np.array([10000, 18093, 18306], np.uint32), 0.0001, -1.0, [0.0, 0.8093, 0.8306]),
+        ]
+        timestamps = [0.0, 1.0, 2.0]
+        for conversion_type in (7, 8):
+            for flags in (0, 4):
+                with self.subTest(conversion_type=conversion_type, flags=flags):
+                    signals = []
+                    for name, samples, a, b, _ in cases:
+                        conversion = ChannelConversion(
+                            conversion_type=conversion_type,
+                            flags=flags,
+                            ref_param_nr=2,
+                            text_0=b"status",
+                            default_addr=ChannelConversion(conversion_type=1, a=a, b=b),
+                            **({"val_0": 999999} if conversion_type == 7 else {"lower_0": 999999, "upper_0": 999999}),
+                        )
+                        signals.append(
+                            Signal(samples=samples, timestamps=timestamps, name=name, conversion=conversion)
+                        )
+                    path = self._make_file(signals, f"numeric_fallback_{conversion_type}_{flags}.mf4")
+                    parameters_to_test = ["values_ignore_value2text_conversions=True"]
+                    if flags & 4:
+                        parameters_to_test.append("")
+                    for parameters in parameters_to_test:
+                        with self.subTest(parameters=parameters):
+                            handle = self._open(path, parameters=parameters)
+                            try:
+                                group = self._structure(handle).groups[0]
+                                self.assertEqual(
+                                    [channel.data_type for channel in group.channels],
+                                    [ods.DT_DOUBLE] * (len(cases) + 1),
+                                )
+                                channel_ids = [channel.id for channel in group.channels]
+                                for start, limit in ((0, group.number_of_rows + 10), (1, 1)):
+                                    with self.subTest(start=start, limit=limit):
+                                        result = self._values(handle, group.id, channel_ids, start=start, limit=limit)
+                                        self.assertEqual([channel.id for channel in result.channels], channel_ids)
+                                        self._assert_floats(
+                                            result.channels[0].values.double_array.values,
+                                            timestamps[start : start + limit],
+                                        )
+                                        for channel, (_, _, _, _, expected) in zip(result.channels[1:], cases):
+                                            self.assertEqual(channel.values.data_type, ods.DT_DOUBLE)
+                                            self._assert_floats(
+                                                channel.values.double_array.values, expected[start : start + limit]
+                                            )
+                            finally:
+                                self.service.Close(handle, None)
 
     # ==================================================================
     # String
@@ -784,7 +897,7 @@ class TestRoundtrip(unittest.TestCase):
         sigs.append(sig)
 
         # linear
-        conversion = {
+        conversion: dict[str, object] = {
             "a": 2,
             "b": -0.5,
         }
@@ -832,9 +945,9 @@ class TestRoundtrip(unittest.TestCase):
         sigs.append(sig)
 
         # string channel
-        sig = ["String channel sample {}".format(j).encode("ascii") for j in range(cycles)]
+        string_samples = ["String channel sample {}".format(j).encode("ascii") for j in range(cycles)]
         sig = Signal(
-            np.array(sig),
+            np.array(string_samples),
             t,
             name="Channel_string",
             comment="String channel",
@@ -957,7 +1070,7 @@ class TestRoundtrip(unittest.TestCase):
             sigs.append(sig)
 
             # structure channel composition
-            samples = [
+            structure_samples: list[ArrayLike] = [
                 np.ones(cycles, dtype=np.uint8) * 10,
                 np.ones(cycles, dtype=np.uint16) * 20,
                 np.ones(cycles, dtype=np.uint32) * 30,
@@ -968,7 +1081,7 @@ class TestRoundtrip(unittest.TestCase):
                 np.ones(cycles, dtype=np.int64) * -40,
             ]
 
-            types = [
+            structure_types = [
                 ("struct_channel_0", np.uint8),
                 ("struct_channel_1", np.uint16),
                 ("struct_channel_2", np.uint32),
@@ -980,7 +1093,7 @@ class TestRoundtrip(unittest.TestCase):
             ]
 
             sig = Signal(
-                np.rec.fromarrays(samples, dtype=np.dtype(types)),
+                np.rec.fromarrays(structure_samples, dtype=np.dtype(structure_types)),
                 t,
                 name="Channel_structure_composition",
                 comment="Structure channel composition",
@@ -988,57 +1101,57 @@ class TestRoundtrip(unittest.TestCase):
             sigs.append(sig)
 
             # nested structures
-            l4_arr = [
+            l4_samples = [
                 np.ones(cycles, dtype=np.float64) * 41,
                 np.ones(cycles, dtype=np.float64) * 42,
                 np.ones(cycles, dtype=np.float64) * 43,
                 np.ones(cycles, dtype=np.float64) * 44,
             ]
 
-            types = [
+            l4_types = [
                 ("level41", np.float64),
                 ("level42", np.float64),
                 ("level43", np.float64),
                 ("level44", np.float64),
             ]
 
-            l4_arr = np.rec.fromarrays(l4_arr, dtype=types)
+            l4_arr = np.rec.fromarrays(l4_samples, dtype=l4_types)
 
-            l3_arr = [
+            l3_samples = [
                 l4_arr,
                 l4_arr,
                 l4_arr,
             ]
 
-            types = [
+            l3_types = [
                 ("level31", l4_arr.dtype),
                 ("level32", l4_arr.dtype),
                 ("level33", l4_arr.dtype),
             ]
 
-            l3_arr = np.rec.fromarrays(l3_arr, dtype=types)
+            l3_arr = np.rec.fromarrays(l3_samples, dtype=l3_types)
 
-            l2_arr = [
+            l2_samples = [
                 l3_arr,
                 l3_arr,
             ]
 
-            types = [
+            l2_types = [
                 ("level21", l3_arr.dtype),
                 ("level22", l3_arr.dtype),
             ]
 
-            l2_arr = np.rec.fromarrays(l2_arr, dtype=types)
+            l2_arr = np.rec.fromarrays(l2_samples, dtype=l2_types)
 
-            l1_arr = [
+            l1_samples = [
                 l2_arr,
             ]
 
-            types = [
+            l1_types = [
                 ("level11", l2_arr.dtype),
             ]
 
-            l1_arr = np.rec.fromarrays(l1_arr, dtype=types)
+            l1_arr = np.rec.fromarrays(l1_samples, dtype=l1_types)
 
             sigs.append(
                 Signal(
