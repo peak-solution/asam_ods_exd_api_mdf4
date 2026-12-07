@@ -74,6 +74,9 @@ exd_api.Identifier(url=file_uri, parameters="values_raw=True")
 When set to `True`, the plugin ignores value-to-text conversions and returns the underlying numeric or non-string values instead of the text labels created by the conversion tables. This is especially relevant for channels whose MDF conversion rules map numeric values to strings.
 Numeric fallback conversions still apply. The reported ODS data type reflects those conversions (for example, `DT_DOUBLE` for a linear fallback), preserving fractional and large converted values.
 
+For numeric status channels read with default parameters, nonnumeric status labels are represented as `NaN` when returned as numeric values. Numeric-looking labels follow asammdf's numeric conversion behavior.
+At debug log level, all-text numeric status slices report the file, channel, requested range, and whether labels were converted to numeric values or `NaN`; sample values are not logged.
+
 Example:
 
 ```python

@@ -128,6 +128,81 @@ class TestRoundtrip(unittest.TestCase):
         finally:
             self.service.Close(handle, None)
 
+    def test_numeric_status_label_short_reads(self):
+        samples = np.array([0, 0, 2], np.uint16)
+        for conversion_type in (7, 8):
+            with self.subTest(conversion_type=conversion_type):
+                conversion = ChannelConversion(
+                    conversion_type=conversion_type,
+                    flags=4,
+                    ref_param_nr=2,
+                    text_0=b"42",
+                    default_addr=ChannelConversion(conversion_type=1, a=0.5, b=0),
+                    **({"val_0": 0} if conversion_type == 7 else {"lower_0": 0, "upper_0": 0}),
+                )
+                signal = Signal(samples=samples, timestamps=[0.0, 1.0, 2.0], name="status", conversion=conversion)
+                path = self._make_file([signal], f"numeric_status_label_{conversion_type}.mf4")
+                handle = self._open(path)
+                try:
+                    group = self._structure(handle).groups[0]
+                    channel = group.channels[1]
+                    self.assertEqual(channel.data_type, ods.DT_DOUBLE)
+                    for start, limit, expected in ((0, 2, [42.0, 42.0]), (1, 2, [42.0, 1.0])):
+                        with self.subTest(start=start, limit=limit):
+                            result = self._values(handle, group.id, [channel.id], start=start, limit=limit)
+                            self.assertEqual(result.channels[0].values.data_type, ods.DT_DOUBLE)
+                            self.assertSequenceEqual(list(result.channels[0].values.double_array.values), expected)
+                finally:
+                    self.service.Close(handle, None)
+
+    def test_status_string_with_numeric_fallback_short_reads(self):
+        samples = np.array([0, 0, 2, 3], np.uint16)
+        timestamps = [0.0, 1.0, 2.0, 3.0]
+        for conversion_type in (7, 8):
+            with self.subTest(conversion_type=conversion_type):
+                conversion = ChannelConversion(
+                    conversion_type=conversion_type,
+                    flags=4,
+                    ref_param_nr=2,
+                    text_0=b"unavailable",
+                    default_addr=ChannelConversion(conversion_type=1, a=0.5, b=0),
+                    **({"val_0": 0} if conversion_type == 7 else {"lower_0": 0, "upper_0": 0}),
+                )
+                signal = Signal(samples=samples, timestamps=timestamps, name="status", conversion=conversion)
+                path = self._make_file([signal], f"status_numeric_fallback_{conversion_type}.mf4")
+                for parameters, expected in (
+                    ("", [np.nan, np.nan, 1.0, 1.5]),
+                    ("values_ignore_value2text_conversions=True", [0.0, 0.0, 1.0, 1.5]),
+                ):
+                    with self.subTest(parameters=parameters):
+                        handle = self._open(path, parameters=parameters)
+                        try:
+                            group = self._structure(handle).groups[0]
+                            channel = group.channels[1]
+                            self.assertEqual(channel.data_type, ods.DT_DOUBLE)
+                            if not parameters:
+                                with self.assertLogs(
+                                    "asam_ods_exd_api_mdf4.external_data_file", level="DEBUG"
+                                ) as logs:
+                                    self._values(handle, group.id, [channel.id], start=0, limit=2)
+                                expected_log = (
+                                    f"Converted all-text numeric status slice group_id={group.id} "
+                                    f"channel_id={channel.id}"
+                                )
+                                self.assertTrue(any(expected_log in message for message in logs.output))
+                            for start, limit in ((0, 2), (1, 2), (2, 2), (0, 4), (3, 2), (4, 2)):
+                                with self.subTest(start=start, limit=limit):
+                                    result = self._values(handle, group.id, [channel.id], start=start, limit=limit)
+                                    self.assertEqual(len(result.channels), 1)
+                                    returned = result.channels[0]
+                                    self.assertEqual(returned.id, channel.id)
+                                    self.assertEqual(returned.values.data_type, channel.data_type)
+                                    np.testing.assert_equal(
+                                        list(returned.values.double_array.values), expected[start : start + limit]
+                                    )
+                        finally:
+                            self.service.Close(handle, None)
+
     def test_float32_roundtrip(self):
         vals = np.array([1.5, -2.25, 0.0], np.float32)
         sig = Signal(samples=vals, timestamps=[0.0, 1.0, 2.0], name="ch_f32", unit="V")

@@ -209,6 +209,25 @@ class ExternalDataFile(ExdFileInterface):
             elif channel_datatype == ods.DataTypeEnum.DT_FLOAT:
                 new_channel_values.values.float_array.values[:] = section
             elif channel_datatype == ods.DataTypeEnum.DT_DOUBLE:
+                conversion = channel.conversion
+                if (
+                    not self.values_raw
+                    and not self.values_ignore_value2text_conversions
+                    and isinstance(conversion, ChannelConversion)
+                    and conversion.conversion_type in (7, 8)
+                    and conversion.flags & 4
+                    and section.dtype.kind == "S"
+                ):
+                    # Match asammdf's mixed numeric/status conversion for all-text slices.
+                    try:
+                        section = np.asarray(section, dtype=np.float64)
+                    except ValueError:
+                        section = np.full(section.shape, np.nan, dtype=np.float64)
+                        self._log.debug(
+                            "Converted all-text numeric status slice group_id=%d channel_id=%d",
+                            request.group_id,
+                            channel_id,
+                        )
                 new_channel_values.values.double_array.values[:] = section
             elif channel_datatype == ods.DataTypeEnum.DT_COMPLEX:
                 real_values: list[float] = []
