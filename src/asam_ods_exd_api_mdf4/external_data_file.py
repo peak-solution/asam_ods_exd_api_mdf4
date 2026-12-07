@@ -193,13 +193,11 @@ class ExternalDataFile(ExdFileInterface):
             new_channel_values.values.data_type = channel_datatype
 
             if channel_datatype == ods.DataTypeEnum.DT_BOOLEAN:
-                new_channel_values.values.boolean_array.values.extend(section)
+                new_channel_values.values.boolean_array.values.extend(np.asarray(section, dtype=np.bool_))
             elif channel_datatype == ods.DataTypeEnum.DT_BYTE:
-                new_channel_values.values.byte_array.values = section.tobytes()
-            elif channel_datatype == ods.DataTypeEnum.DT_SHORT:
-                new_channel_values.values.long_array.values[:] = section
-            elif channel_datatype == ods.DataTypeEnum.DT_LONG:
-                new_channel_values.values.long_array.values[:] = section
+                new_channel_values.values.byte_array.values = np.asarray(section, dtype=np.uint8).tobytes()
+            elif channel_datatype in (ods.DataTypeEnum.DT_SHORT, ods.DataTypeEnum.DT_LONG):
+                new_channel_values.values.long_array.values[:] = np.asarray(section, dtype=np.int32)
             elif channel_datatype == ods.DataTypeEnum.DT_LONGLONG:
                 section_array = np.asarray(section)
                 if section_array.dtype != np.int64:
@@ -315,12 +313,16 @@ class ExternalDataFile(ExdFileInterface):
                     return ods.DataTypeEnum.DT_DOUBLE
             elif conversion.conversion_type in [1, 2, 3, 4, 5]:
                 return ods.DataTypeEnum.DT_DOUBLE
-            elif conversion.conversion_type in [7, 8] and not self.values_ignore_value2text_conversions:
-                if conversion.flags & 4 and conversion.referenced_blocks is not None:
-                    # Status string flag is set
-                    # the actual conversion rule is given in CCBLOCK referenced by default value.
-                    return self.__get_conversion_data_type(rv, conversion.referenced_blocks.get("default_addr"))  # type: ignore
-                return ods.DataTypeEnum.DT_STRING
+            elif conversion.conversion_type in [7, 8]:
+                if (conversion.flags & 4 or self.values_ignore_value2text_conversions) and (
+                    conversion.referenced_blocks is not None
+                ):
+                    # Ignoring text labels still applies the numeric fallback conversion.
+                    default_conversion = conversion.referenced_blocks.get("default_addr")
+                    if isinstance(default_conversion, ChannelConversion):
+                        return self.__get_conversion_data_type(rv, default_conversion)
+                if not self.values_ignore_value2text_conversions:
+                    return ods.DataTypeEnum.DT_STRING
         return rv
 
     def __get_channel_data_type_base(self, channel: Channel) -> ods.DataTypeEnum:

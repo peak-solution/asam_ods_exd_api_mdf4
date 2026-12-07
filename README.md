@@ -72,6 +72,7 @@ exd_api.Identifier(url=file_uri, parameters="values_raw=True")
 #### `values_ignore_value2text_conversions`
 
 When set to `True`, the plugin ignores value-to-text conversions and returns the underlying numeric or non-string values instead of the text labels created by the conversion tables. This is especially relevant for channels whose MDF conversion rules map numeric values to strings.
+Numeric fallback conversions still apply. The reported ODS data type reflects those conversions (for example, `DT_DOUBLE` for a linear fallback), preserving fractional and large converted values.
 
 Example:
 
@@ -80,6 +81,8 @@ exd_api.Identifier(url=file_uri, parameters="values_ignore_value2text_conversion
 ```
 
 The behavior is covered by the conversion tests in [tests/test_exd_api_string_conversion.py](tests/test_exd_api_string_conversion.py), where the same MDF file is read with and without these parameters to confirm the returned data types and sample values.
+Generated round-trip tests in [tests/test_roundtrip.py](tests/test_roundtrip.py) also cover bulk and sliced reads with `values_ignore_value2text_conversions=True`, including integer channels with numeric fallback conversions, without relying on internal test files.
+The example-file bulk checks in [tests/test_example_files.py](tests/test_example_files.py) run each file both with default parameters and with `values_ignore_value2text_conversions=True`.
 
 ### Run Plugin With uvx
 

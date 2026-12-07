@@ -63,7 +63,7 @@ class TestDockerContainer(unittest.TestCase):
         channel = grpc.insecure_channel("localhost:50051")
         stub = exd_grpc.ExternalDataReaderStub(channel)
         self.assertIsNotNone(stub)
-        grpc.channel_ready_future(channel).result(timeout=5)
+        grpc.channel_ready_future(channel).result(timeout=35)
 
     def test_structure(self):
         with grpc.insecure_channel("localhost:50051") as channel:

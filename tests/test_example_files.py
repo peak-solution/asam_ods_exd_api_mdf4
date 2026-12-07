@@ -21,9 +21,9 @@ class TestExampleFiles(unittest.TestCase):
         FileHandlerRegistry.register(file_type_name="test", factory=ExternalDataFile)
         self.mock_context = MockServicerContext()
 
-    def __load_structure(self, example_file_uri: str):
+    def __load_structure(self, example_file_uri: str, parameters: str):
         service = ExternalDataReader()
-        handle = service.Open(exd_api.Identifier(url=example_file_uri, parameters=""), self.mock_context)
+        handle = service.Open(exd_api.Identifier(url=example_file_uri, parameters=parameters), self.mock_context)
         try:
             structure = service.GetStructure(exd_api.StructureRequest(handle=handle), self.mock_context)
             return structure
@@ -61,15 +61,23 @@ class TestExampleFiles(unittest.TestCase):
         self.check_file_including_bulk(example_file_uri)
 
     def check_file_including_bulk(self, example_file_uri: str):
+        for parameters in ("", "values_ignore_value2text_conversions=True"):
+            with self.subTest(parameters=parameters):
+                self.__check_file_including_bulk(example_file_uri, parameters)
+
+    def __check_file_including_bulk(self, example_file_uri: str, parameters: str):
         print(f"URI: {example_file_uri}")
         self.log.info("Retrieve structure")
-        structure = self.__load_structure(example_file_uri)
+        structure = self.__load_structure(example_file_uri, parameters)
         self.assertNotEqual(structure.name, "")
         self.assertNotEqual(structure.identifier.url, "")
 
         self.log.info("Check bulk load")
         service = ExternalDataReader()
-        handle = service.Open(exd_api.Identifier(url=example_file_uri, parameters=""), self.mock_context)
+        handle = service.Open(
+            exd_api.Identifier(url=example_file_uri, parameters=parameters),
+            self.mock_context,
+        )
         try:
             for group in structure.groups:
                 channel_ids: list[int] = []
@@ -90,6 +98,7 @@ class TestExampleFiles(unittest.TestCase):
                     ),
                     self.mock_context,
                 )
+                self.assertEqual(len(values.channels), len(channel_ids))
                 for values_channel_index, values_channel in enumerate(values.channels):
                     structure_channel = group.channels[values_channel_index]
                     self.assertEqual(values_channel.id, structure_channel.id)
