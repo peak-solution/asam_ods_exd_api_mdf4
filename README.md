@@ -59,6 +59,8 @@ The file handler accepts optional parameters in the EXD-API `Identifier.paramete
 parameters="values_raw=True;values_ignore_value2text_conversions=True"
 ```
 
+MDF3 string channels with an identity linear conversion are reported as `DT_STRING`.
+
 #### `values_raw`
 
 When set to `True`, the plugin reads the raw MDF samples without applying channel conversion rules. This is useful when you want the original stored values instead of the converted engineering values.

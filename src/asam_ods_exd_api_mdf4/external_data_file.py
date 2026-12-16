@@ -320,6 +320,13 @@ class ExternalDataFile(ExdFileInterface):
     ) -> ods.DataTypeEnum:
         if conversion is not None:
             if self._is_mdf3():
+                if (
+                    rv == ods.DataTypeEnum.DT_STRING
+                    and conversion.conversion_type == 0
+                    and conversion.a == 1
+                    and conversion.b == 0
+                ):
+                    return rv
                 if conversion.conversion_type in (0, 1, 2, 6, 7, 8, 9, 10):
                     return ods.DataTypeEnum.DT_DOUBLE
                 if conversion.conversion_type in (11, 12) and not self.values_ignore_value2text_conversions:
