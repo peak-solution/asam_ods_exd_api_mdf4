@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from asammdf import MDF, Signal
+from asammdf.blocks.v2_v3_blocks import ChannelConversion
 from google.protobuf.json_format import MessageToJson
 from ods_exd_api_box import ExternalDataReader, FileHandlerRegistry, exd_api, ods
 
@@ -513,6 +514,66 @@ class TestDataTypes(unittest.TestCase):
                 self.assertSequenceEqual(values.channels[0].values.string_array.values, ["Grüße", "façade"])
             finally:
                 service.Close(handle, None)
+
+    def test_mdf3_string_with_identity_linear_conversion(self):
+        with tempfile.TemporaryDirectory() as temporary_directory_name:
+            file_path = os.path.join(temporary_directory_name, "string_conversion.mdf")
+            with MDF(version="3.30") as mdf3:
+                mdf3.append(
+                    [
+                        Signal(
+                            samples=["Grüße", "façade"],
+                            timestamps=[0, 1],
+                            name="event",
+                            encoding="latin-1",
+                            conversion=ChannelConversion(conversion_type=0, a=1, b=0),
+                        ),
+                        Signal(
+                            samples=np.array([1, 2], dtype=np.int16),
+                            timestamps=[0, 1],
+                            name="numeric",
+                            conversion=ChannelConversion(conversion_type=0, a=2, b=1),
+                        ),
+                    ],
+                    common_timebase=True,
+                )
+                mdf3.save(file_path, overwrite=True)
+
+            service = ExternalDataReader()
+            for parameters, numeric in (
+                ("", [3.0, 5.0]),
+                ("values_raw=True", [1.0, 2.0]),
+                ("values_ignore_value2text_conversions=True", [3.0, 5.0]),
+                ("values_raw=True;values_ignore_value2text_conversions=True", [1.0, 2.0]),
+            ):
+                with self.subTest(parameters=parameters):
+                    handle = service.Open(
+                        exd_api.Identifier(url=Path(file_path).resolve().as_uri(), parameters=parameters), None
+                    )
+                    try:
+                        structure = service.GetStructure(exd_api.StructureRequest(handle=handle), None)
+                        channels = structure.groups[0].channels
+                        self.assertEqual(channels[1].data_type, ods.DataTypeEnum.DT_STRING)
+                        self.assertEqual(channels[2].data_type, ods.DataTypeEnum.DT_DOUBLE)
+                        for start, limit in ((0, 2), (1, 1), (2, 1)):
+                            with self.subTest(start=start, limit=limit):
+                                values = service.GetValues(
+                                    exd_api.ValuesRequest(
+                                        handle=handle, group_id=0, start=start, limit=limit, channel_ids=[1, 2]
+                                    ),
+                                    None,
+                                )
+                                self.assertEqual(values.channels[0].values.data_type, ods.DataTypeEnum.DT_STRING)
+                                self.assertSequenceEqual(
+                                    values.channels[0].values.string_array.values,
+                                    ["Grüße", "façade"][start : start + limit],
+                                )
+                                self.assertEqual(values.channels[1].values.data_type, ods.DataTypeEnum.DT_DOUBLE)
+                                self.assertSequenceEqual(
+                                    values.channels[1].values.double_array.values, numeric[start : start + limit]
+                                )
+                    finally:
+                        service.Close(handle, None)
 
     def test_string_encodings_get_values(self):
         with tempfile.TemporaryDirectory() as temporary_directory_name:
